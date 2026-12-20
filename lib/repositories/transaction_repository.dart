@@ -27,6 +27,7 @@ class EventTransactionOverview {
 
   /// Number of saved transaction records (not the sum of their quantities).
   final int transactionLineCount;
+
   /// Number of individual checkouts, grouping all selected price-card lines.
   final int transactionCount;
   final int totalQuantity;
@@ -64,6 +65,26 @@ class TransactionRepository extends LocalListRepository<TransactionEntry> {
       for (final PriceCard card in priceCards)
         if (card.eventId == eventId) card.id: card,
     };
+
+    // A standalone custom checkout is stored with a reserved priceCardId,
+    // not in the permanent price-card repository. Reconstruct one summary
+    // row for all such transactions. Legacy custom:<id> rows remain readable.
+    for (final TransactionEntry entry in entries) {
+      final bool isCurrentCustom = entry.priceCardId == '__custom__';
+      final bool isLegacyCustom = entry.priceCardId.startsWith('custom:');
+      if ((isCurrentCustom || isLegacyCustom) &&
+          !cardsById.containsKey(entry.priceCardId) &&
+          entry.unitPriceCents != null) {
+        cardsById[entry.priceCardId] = PriceCard(
+          id: entry.priceCardId,
+          eventId: eventId,
+          naam: isCurrentCustom ? 'Custom' : (entry.priceCardName ?? 'Custom'),
+          unitPriceCents: entry.unitPriceCents!,
+          description: 'Eenmalige custom transactie',
+        );
+      }
+    }
+
     final Map<String, int> quantities = <String, int>{};
     final Map<String, int> subtotals = <String, int>{};
 

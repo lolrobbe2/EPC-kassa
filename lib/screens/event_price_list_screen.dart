@@ -22,6 +22,7 @@ String _newTransactionId() {
 
 const Color _forestGreen = Color(0xFF245B4B);
 const Color _ink = Color(0xFF1E302B);
+const String _customTransactionPriceCardId = '__custom__';
 
 class EventPriceListScreen extends StatefulWidget {
   const EventPriceListScreen({
@@ -103,6 +104,104 @@ class _EventPriceListScreenState extends State<EventPriceListScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('De prijskaart kon niet worden opgeslagen.')),
       );
+    }
+  }
+
+  Future<void> _addCustomPrice() async {
+    if (_isGeneratingQr) {
+      return;
+    }
+
+    setState(() {
+      _isGeneratingQr = true;
+    });
+
+    try {
+      final int? amountCents = await showDialog<int>(
+        context: context,
+        builder: (BuildContext dialogContext) => const _CustomPriceDialog(),
+      );
+      if (amountCents == null || !mounted) {
+        return;
+      }
+
+      // A custom payment is a standalone checkout: it bypasses the selected
+      // price-card cart and immediately opens the payment QR preview.
+      final PriceCard customCard = PriceCard(
+        id: _customTransactionPriceCardId,
+        eventId: widget.event.id,
+        naam: 'Custom',
+        unitPriceCents: amountCents,
+      );
+      final Map<String, int> quantities = <String, int>{
+        _customTransactionPriceCardId: 1,
+      };
+      final String payload = EpcQrPayload.build(
+        begunstigde: widget.begunstigde,
+        event: widget.event,
+        amountCents: amountCents,
+      );
+
+      final String transactionId = _newTransactionId();
+      final TransactionEntry customEntry = TransactionEntry(
+        id: '$transactionId-$_customTransactionPriceCardId',
+        transactionId: transactionId,
+        eventId: widget.event.id,
+        priceCardId: _customTransactionPriceCardId,
+        quantity: 1,
+        priceCardName: 'Custom',
+        unitPriceCents: amountCents,
+      );
+
+      final bool? shouldCommit = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (BuildContext dialogContext) => _PaymentQrDialog(
+          begunstigde: widget.begunstigde,
+          event: widget.event,
+          payload: payload,
+          totalCents: amountCents,
+          cards: <PriceCard>[customCard],
+          quantities: quantities,
+          formatMoney: _formatMoney,
+        ),
+      );
+
+      if (!mounted || shouldCommit != true) {
+        return;
+      }
+
+      // Only "Volgende transactie" commits this custom sale. Returning to the
+      // quantity screen/cancelling the QR creates no transaction record.
+      await widget.repositories.transactions.add(customEntry);
+      if (!mounted) {
+        return;
+      }
+
+      setState(_reload);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Custom transactie geregistreerd.')),
+      );
+    } on FormatException catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(error.message)),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('De Custom transactie kon niet worden opgeslagen.'),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isGeneratingQr = false;
+        });
+      }
     }
   }
 
@@ -331,11 +430,21 @@ class _EventPriceListScreenState extends State<EventPriceListScreen> {
         final List<_TransactionHistoryLine> lines = group.value.map(
           (TransactionEntry entry) => _TransactionHistoryLine(
             entry: entry,
-            priceCard: cardsById[entry.priceCardId],
+            priceCard: cardsById[entry.priceCardId] ??
+                (entry.priceCardName != null && entry.unitPriceCents != null
+                    ? PriceCard(
+                        id: entry.priceCardId,
+                        eventId: entry.eventId,
+                        naam: entry.priceCardName!,
+                        unitPriceCents: entry.unitPriceCents!,
+                        description: 'Eenmalige prijs',
+                      )
+                    : null),
           ),
         ).toList()
-          ..sort((a, b) => (a.priceCard?.naam ?? '').compareTo(
-                b.priceCard?.naam ?? '',
+          ..sort((a, b) =>
+              (a.entry.priceCardName ?? a.priceCard?.naam ?? '').compareTo(
+                b.entry.priceCardName ?? b.priceCard?.naam ?? '',
               ));
         return _TransactionHistoryItem(
           transactionId: group.key,
@@ -544,26 +653,37 @@ class _EventPriceListScreenState extends State<EventPriceListScreen> {
           overflow: TextOverflow.ellipsis,
         ),
         automaticallyImplyLeading: !widget.salesOnly,
-        actions: widget.salesOnly
-            ? const <Widget>[]
-            : <Widget>[
-                IconButton(
-                  tooltip: 'Deel evenement of maak een verkooplink',
-                  onPressed: _shareEvent,
-                  icon: const Icon(Icons.share_rounded),
-                ),
-                IconButton(
-                  tooltip: 'Prijskaart toevoegen',
-                  onPressed: _addPriceCard,
-                  icon: const Icon(Icons.add_box_outlined),
-                ),
-                IconButton(
-                  tooltip: 'Transacties resetten',
-                  onPressed: _resetTransactions,
-                  icon: const Icon(Icons.restart_alt_rounded),
-                ),
-                const SizedBox(width: 8),
-              ],
+        actions: <Widget>[
+          IconButton(
+            tooltip: 'Vrij bedrag toevoegen',
+            onPressed: _isGeneratingQr ? null : _addCustomPrice,
+            icon: _isGeneratingQr
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.euro_rounded),
+          ),
+          if (!widget.salesOnly) ...<Widget>[
+            IconButton(
+              tooltip: 'Deel evenement of maak een verkooplink',
+              onPressed: _shareEvent,
+              icon: const Icon(Icons.share_rounded),
+            ),
+            IconButton(
+              tooltip: 'Prijskaart toevoegen',
+              onPressed: _addPriceCard,
+              icon: const Icon(Icons.add_box_outlined),
+            ),
+            IconButton(
+              tooltip: 'Transacties resetten',
+              onPressed: _resetTransactions,
+              icon: const Icon(Icons.restart_alt_rounded),
+            ),
+          ],
+          const SizedBox(width: 8),
+        ],
       ),
       bottomNavigationBar: _buildTransactionBar(),
       body: SafeArea(
@@ -595,18 +715,50 @@ class _EventPriceListScreenState extends State<EventPriceListScreen> {
                     summary.priceCard.id: summary,
                 };
 
+                final bool isMobileLayout =
+                    MediaQuery.sizeOf(context).width < 600;
+
                 return ListView(
-                  padding: const EdgeInsets.fromLTRB(18, 18, 18, 28),
+                  padding: EdgeInsets.fromLTRB(
+                    isMobileLayout ? 12 : 18,
+                    isMobileLayout ? 10 : 18,
+                    isMobileLayout ? 12 : 18,
+                    28,
+                  ),
                   children: <Widget>[
-                    _EventHeader(
-                      event: widget.event,
-                      begunstigde: widget.begunstigde,
-                    ),
-                    if (widget.salesOnly) ...<Widget>[
+                    if (isMobileLayout) ...<Widget>[
+                      Row(
+                        children: <Widget>[
+                          const Icon(
+                            Icons.account_balance_rounded,
+                            size: 16,
+                            color: Color(0xFF78837D),
+                          ),
+                          const SizedBox(width: 7),
+                          Expanded(
+                            child: Text(
+                              widget.begunstigde.naam,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                    color: const Color(0xFF64756D),
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                    ] else
+                      _EventHeader(
+                        event: widget.event,
+                        begunstigde: widget.begunstigde,
+                      ),
+                    if (!isMobileLayout && widget.salesOnly) ...<Widget>[
                       const SizedBox(height: 12),
                       const _SalesModeNotice(),
                     ],
-                    if (!widget.salesOnly) ...<Widget>[
+                    if (!isMobileLayout && !widget.salesOnly) ...<Widget>[
                       const SizedBox(height: 18),
                       _OverviewCard(
                         overview: data.overview,
@@ -614,7 +766,7 @@ class _EventPriceListScreenState extends State<EventPriceListScreen> {
                         onTap: () => _showTransactionOverview(data),
                       ),
                       const SizedBox(height: 26),
-                    ] else
+                    ] else if (!isMobileLayout)
                       const SizedBox(height: 22),
                     Row(
                       children: <Widget>[
@@ -630,7 +782,7 @@ class _EventPriceListScreenState extends State<EventPriceListScreen> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 10),
                     if (data.cards.isEmpty)
                       Padding(
                         padding: const EdgeInsets.symmetric(vertical: 44),
@@ -656,6 +808,24 @@ class _EventPriceListScreenState extends State<EventPriceListScreen> {
                           ),
                         );
                       }),
+                    if (isMobileLayout) ...<Widget>[
+                      const SizedBox(height: 4),
+                      if (!widget.salesOnly) ...<Widget>[
+                        _CompactOverviewTile(
+                          overview: data.overview,
+                          formatMoney: _formatMoney,
+                          onTap: () => _showTransactionOverview(data),
+                        ),
+                        const SizedBox(height: 8),
+                      ] else ...<Widget>[
+                        const _CompactSalesModeNotice(),
+                        const SizedBox(height: 8),
+                      ],
+                      _CompactEventDetails(
+                        event: widget.event,
+                        begunstigde: widget.begunstigde,
+                      ),
+                    ],
                   ],
                 );
               },
@@ -695,6 +865,175 @@ class _SalesModeNotice extends StatelessWidget {
                 fontWeight: FontWeight.w600,
               ),
             ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CompactOverviewTile extends StatelessWidget {
+  const _CompactOverviewTile({
+    required this.overview,
+    required this.formatMoney,
+    required this.onTap,
+  });
+
+  final EventTransactionOverview overview;
+  final String Function(int cents) formatMoney;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      margin: EdgeInsets.zero,
+      color: _forestGreen,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    const Text(
+                      'TOTAAL GEREGISTREERD',
+                      style: TextStyle(
+                        color: Color(0xFFD8E8DD),
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.7,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      formatMoney(overview.totalPriceCents),
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 22,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    Text(
+                      '${overview.transactionCount} transacties · ${overview.totalQuantity} stuks',
+                      style: const TextStyle(
+                        color: Color(0xFFD8E8DD),
+                        fontSize: 11,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Icon(
+                Icons.receipt_long_rounded,
+                color: Color(0xFFD8E8DD),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CompactEventDetails extends StatelessWidget {
+  const _CompactEventDetails({
+    required this.event,
+    required this.begunstigde,
+  });
+
+  final Event event;
+  final Begunstigde begunstigde;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      margin: EdgeInsets.zero,
+      elevation: 0,
+      color: const Color(0xFFF2F5F1),
+      child: ExpansionTile(
+        initiallyExpanded: false,
+        dense: true,
+        tilePadding: const EdgeInsets.symmetric(horizontal: 12),
+        childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+        leading: const Icon(
+          Icons.info_outline_rounded,
+          color: _forestGreen,
+          size: 20,
+        ),
+        title: const Text(
+          'Mededeling / betalingsreferentie',
+          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+        ),
+        subtitle: Text(
+          event.mededeling.trim().isEmpty
+              ? 'Geen mededeling'
+              : event.mededeling,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 11),
+        ),
+        children: <Widget>[
+          _PaymentInfoRow(
+            label: 'Begunstigde',
+            value: begunstigde.naam,
+          ),
+          if (begunstigde.iban != null)
+            _PaymentInfoRow(
+              label: 'IBAN',
+              value: begunstigde.iban!,
+            ),
+          if (begunstigde.bic != null && begunstigde.bic!.isNotEmpty)
+            _PaymentInfoRow(
+              label: 'BIC',
+              value: begunstigde.bic!,
+            ),
+          if (event.mededeling.trim().isNotEmpty)
+            _PaymentInfoRow(
+              label: 'Mededeling',
+              value: event.mededeling,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CompactSalesModeNotice extends StatelessWidget {
+  const _CompactSalesModeNotice();
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      margin: EdgeInsets.zero,
+      elevation: 0,
+      color: const Color(0xFFEAF2EC),
+      child: ExpansionTile(
+        initiallyExpanded: false,
+        dense: true,
+        tilePadding: const EdgeInsets.symmetric(horizontal: 12),
+        childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+        leading: const Icon(
+          Icons.lock_outline_rounded,
+          color: _forestGreen,
+          size: 20,
+        ),
+        title: const Text(
+          'Verkoopmodus',
+          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+        ),
+        subtitle: const Text(
+          'Alleen transacties registreren',
+          style: TextStyle(fontSize: 11),
+        ),
+        children: const <Widget>[
+          Text(
+            'Je kunt alleen transacties aanmaken. Verkopen worden lokaal op dit toestel opgeslagen en synchroniseren niet automatisch met de organisator.',
+            style: TextStyle(fontSize: 12, height: 1.4),
           ),
         ],
       ),
@@ -963,11 +1302,13 @@ class _PriceCardTile extends StatelessWidget {
                     ],
                   ),
                 ),
-                if (!salesOnly)
+                if (!salesOnly || card.id.startsWith('custom:'))
                   IconButton(
-                    tooltip: 'Prijskaart verwijderen',
+                    tooltip: card.id.startsWith('custom:')
+                        ? 'Vrij bedrag verwijderen'
+                        : 'Prijskaart verwijderen',
                     onPressed: onRemove,
-                    icon: const Icon(Icons.delete_outline_rounded),
+                    icon: const Icon(Icons.close_rounded),
                     color: const Color(0xFF9B5555),
                     visualDensity: VisualDensity.compact,
                   ),
@@ -1169,6 +1510,110 @@ class _PriceCardDialogState extends State<_PriceCardDialog> {
   }
 }
 
+class _CustomPriceDialog extends StatefulWidget {
+  const _CustomPriceDialog();
+
+  @override
+  State<_CustomPriceDialog> createState() => _CustomPriceDialogState();
+}
+
+class _CustomPriceDialogState extends State<_CustomPriceDialog> {
+  final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
+  final TextEditingController _priceController = TextEditingController();
+
+  @override
+  void dispose() {
+    _priceController.dispose();
+    super.dispose();
+  }
+
+  int? _parsePriceCents(String input) {
+    final String normalized = input.trim().replaceAll(',', '.');
+    if (!RegExp(r'^\d+(?:\.\d{1,2})?$').hasMatch(normalized)) {
+      return null;
+    }
+
+    final List<String> parts = normalized.split('.');
+    final int euros = int.parse(parts[0]);
+    final String centsPart = parts.length == 1
+        ? '00'
+        : parts[1].padRight(2, '0');
+    return euros * 100 + int.parse(centsPart);
+  }
+
+  void _submit() {
+    if (!_formKey.currentState!.validate()) {
+      return;
+    }
+
+    Navigator.of(context).pop(_parsePriceCents(_priceController.text)!);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      scrollable: true,
+      title: const Row(
+        children: <Widget>[
+          Icon(Icons.euro_rounded, color: _forestGreen),
+          SizedBox(width: 10),
+          Expanded(child: Text('Custom bedrag')),
+        ],
+      ),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: Form(
+          key: _formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              TextFormField(
+                controller: _priceController,
+                autofocus: true,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                inputFormatters: <TextInputFormatter>[
+                  FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]')),
+                ],
+                decoration: const InputDecoration(
+                  labelText: 'Bedrag (€)',
+                  hintText: '5,00',
+                  prefixIcon: Icon(Icons.euro_rounded),
+                ),
+                validator: (String? value) {
+                  final int? cents = _parsePriceCents(value ?? '');
+                  if (cents == null || cents <= 0) {
+                    return 'Vul een geldig bedrag groter dan nul in.';
+                  }
+                  return null;
+                },
+                onFieldSubmitted: (_) => _submit(),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Na bevestigen verschijnt onmiddellijk de betaal-QR. De verkoop wordt pas opgeslagen bij “Volgende transactie”.',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Annuleren'),
+        ),
+        FilledButton.icon(
+          onPressed: _submit,
+          icon: const Icon(Icons.qr_code_2_rounded),
+          label: const Text('Maak QR-code'),
+        ),
+      ],
+    );
+  }
+}
+
 class _ShareEventQrDialog extends StatelessWidget {
   const _ShareEventQrDialog({
     required this.shareUrl,
@@ -1184,9 +1629,286 @@ class _ShareEventQrDialog extends StatelessWidget {
   final Begunstigde begunstigde;
   final int priceCardCount;
 
+  Widget _buildCompactShareDialog(
+    BuildContext context,
+    Size viewport,
+  ) {
+    final double dialogWidth =
+        (viewport.width - 24).clamp(0.0, 640.0).toDouble();
+    final double dialogHeight =
+        (viewport.height - 24).clamp(220.0, 900.0).toDouble();
+    final double qrSize = math
+        .min(dialogWidth - 64, dialogHeight * 0.39)
+        .clamp(120.0, 245.0)
+        .toDouble();
+
+    String buildIframeCode() {
+      final String title = event.naam
+          .replaceAll('&', '&amp;')
+          .replaceAll('"', '&quot;')
+          .replaceAll('<', '&lt;')
+          .replaceAll('>', '&gt;');
+      return '<iframe src="$sellerUrl" title="$title" '
+          'width="100%" height="760" '
+          'style="border:0;border-radius:16px" loading="lazy"></iframe>';
+    }
+
+    Future<void> copyValue(
+      String value,
+      String confirmation,
+    ) async {
+      await Clipboard.setData(ClipboardData(text: value));
+      if (!context.mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(confirmation)),
+      );
+    }
+
+    return Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+      child: SizedBox(
+        width: dialogWidth,
+        height: dialogHeight,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
+          child: Column(
+            children: <Widget>[
+              Expanded(
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Text(
+                        'Deel evenement',
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                              color: _ink,
+                              fontWeight: FontWeight.w800,
+                            ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        event.naam,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                              color: _ink,
+                              fontWeight: FontWeight.w800,
+                            ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '${begunstigde.naam} · $priceCardCount prijskaart(en)',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: 10),
+                      Center(
+                        child: Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            border: Border.all(
+                              color: const Color(0xFFE4EAE4),
+                            ),
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          child: SizedBox.square(
+                            dimension: qrSize,
+                            child: QrImageView(
+                              data: shareUrl,
+                              version: QrVersions.auto,
+                              size: qrSize,
+                              errorCorrectionLevel: QrErrorCorrectLevel.L,
+                              backgroundColor: Colors.white,
+                              gapless: true,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Scan met je telefoon om het evenement en de prijslijst te ontvangen.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: Color(0xFF64756D),
+                          fontSize: 12,
+                          height: 1.3,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Card(
+                        margin: EdgeInsets.zero,
+                        elevation: 0,
+                        color: const Color(0xFFF4F6F3),
+                        child: ExpansionTile(
+                          initiallyExpanded: false,
+                          tilePadding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                          ),
+                          childrenPadding: const EdgeInsets.fromLTRB(
+                            12,
+                            0,
+                            12,
+                            12,
+                          ),
+                          leading: const Icon(
+                            Icons.info_outline_rounded,
+                            color: _forestGreen,
+                          ),
+                          title: const Text(
+                            'Wat wordt gedeeld?',
+                            style: TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                          subtitle: const Text('Inhoud en privacy-informatie'),
+                          children: <Widget>[
+                            const Align(
+                              alignment: Alignment.centerLeft,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: <Widget>[
+                                  Text('• Begunstigde en IBAN'),
+                                  Text('• Evenement en mededeling'),
+                                  Text('• Alle prijskaarten en prijzen'),
+                                  SizedBox(height: 6),
+                                  Text(
+                                    'Transactiegeschiedenis wordt niet gedeeld.',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  SizedBox(height: 8),
+                                  Text(
+                                    'De link is niet versleuteld en bevat het volledige IBAN. Deel hem alleen met de bedoelde ontvangers.',
+                                    style: TextStyle(
+                                      color: Color(0xFF8A5A24),
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Card(
+                        margin: EdgeInsets.zero,
+                        elevation: 0,
+                        color: const Color(0xFFF4F6F3),
+                        child: ExpansionTile(
+                          initiallyExpanded: false,
+                          tilePadding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                          ),
+                          childrenPadding: const EdgeInsets.fromLTRB(
+                            12,
+                            0,
+                            12,
+                            12,
+                          ),
+                          leading: const Icon(
+                            Icons.point_of_sale_rounded,
+                            color: _forestGreen,
+                          ),
+                          title: const Text(
+                            'Verkooplink en website-insluiting',
+                            style: TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                          subtitle: const Text('Optioneel · alleen voor verkopers'),
+                          children: <Widget>[
+                            const Align(
+                              alignment: Alignment.centerLeft,
+                              child: Text(
+                                'Opent rechtstreeks het vereenvoudigde verkoopscherm. Begunstigden, evenementen en prijskaarten kunnen daar niet worden gewijzigd.',
+                                style: TextStyle(fontSize: 12, height: 1.35),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: Colors.white,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: SelectableText(
+                                sellerUrl,
+                                style: const TextStyle(fontSize: 11),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 4,
+                              children: <Widget>[
+                                OutlinedButton.icon(
+                                  onPressed: () => copyValue(
+                                    sellerUrl,
+                                    'Verkooplink gekopieerd.',
+                                  ),
+                                  icon: const Icon(Icons.link_rounded),
+                                  label: const Text('Kopieer verkooplink'),
+                                ),
+                                OutlinedButton.icon(
+                                  onPressed: () => copyValue(
+                                    buildIframeCode(),
+                                    'Embed-code gekopieerd.',
+                                  ),
+                                  icon: const Icon(Icons.code_rounded),
+                                  label: const Text('Kopieer iframe-code'),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () => copyValue(
+                        shareUrl,
+                        'Deellink gekopieerd.',
+                      ),
+                      icon: const Icon(Icons.copy_rounded),
+                      label: const Text('Kopieer link'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: _forestGreen,
+                      foregroundColor: Colors.white,
+                    ),
+                    child: const Text('Sluiten'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final Size viewport = MediaQuery.of(context).size;
+    if (viewport.width < 600 || viewport.height < 640) {
+      return _buildCompactShareDialog(context, viewport);
+    }
     final double dialogWidth =
         (viewport.width - 24).clamp(0.0, 640.0).toDouble();
     final double dialogHeight =
@@ -1418,9 +2140,235 @@ class _PaymentQrDialog extends StatelessWidget {
   final Map<String, int> quantities;
   final String Function(int cents) formatMoney;
 
+  Widget _buildCompactPaymentDialog(
+    BuildContext context,
+    Size viewport,
+  ) {
+    final double dialogWidth =
+        (viewport.width - 24).clamp(0.0, 560.0).toDouble();
+    final double dialogHeight =
+        (viewport.height - 24).clamp(220.0, 900.0).toDouble();
+    final double qrSize = math
+        .min(dialogWidth - 64, dialogHeight * 0.37)
+        .clamp(120.0, 245.0)
+        .toDouble();
+
+    return Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+      child: SizedBox(
+        width: dialogWidth,
+        height: dialogHeight,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
+          child: Column(
+            children: <Widget>[
+              Expanded(
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Text(
+                        'Betaal via QR-code',
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        formatMoney(totalCents),
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+                              color: _forestGreen,
+                              fontWeight: FontWeight.w900,
+                            ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Betalen aan ${begunstigde.naam}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                      ),
+                      const SizedBox(height: 8),
+                      Center(
+                        child: Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            border: Border.all(
+                              color: const Color(0xFFE4EAE4),
+                            ),
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          child: SizedBox.square(
+                            dimension: qrSize,
+                            child: QrImageView(
+                              data: payload,
+                              version: QrVersions.auto,
+                              size: qrSize,
+                              errorCorrectionLevel: QrErrorCorrectLevel.M,
+                              backgroundColor: Colors.white,
+                              gapless: true,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      const Text(
+                        'Laat de klant deze QR-code scannen met de bankapp.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: Color(0xFF64756D),
+                          fontSize: 12,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Card(
+                        margin: EdgeInsets.zero,
+                        elevation: 0,
+                        color: const Color(0xFFF4F6F3),
+                        child: ExpansionTile(
+                          initiallyExpanded: false,
+                          tilePadding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                          ),
+                          childrenPadding: const EdgeInsets.fromLTRB(
+                            12,
+                            0,
+                            12,
+                            12,
+                          ),
+                          leading: const Icon(
+                            Icons.account_balance_outlined,
+                            color: _forestGreen,
+                          ),
+                          title: const Text(
+                            'Betalingsgegevens',
+                            style: TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                          subtitle: const Text('IBAN en mededeling controleren'),
+                          children: <Widget>[
+                            _PaymentInfoRow(
+                              label: 'Begunstigde',
+                              value: begunstigde.naam,
+                            ),
+                            _PaymentInfoRow(
+                              label: 'IBAN',
+                              value: begunstigde.iban ?? '',
+                            ),
+                            if (event.mededeling.trim().isNotEmpty)
+                              _PaymentInfoRow(
+                                label: 'Mededeling',
+                                value: event.mededeling,
+                              ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Card(
+                        margin: EdgeInsets.zero,
+                        elevation: 0,
+                        color: const Color(0xFFF4F6F3),
+                        child: ExpansionTile(
+                          initiallyExpanded: false,
+                          tilePadding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                          ),
+                          childrenPadding: const EdgeInsets.fromLTRB(
+                            12,
+                            0,
+                            12,
+                            12,
+                          ),
+                          leading: const Icon(
+                            Icons.receipt_long_rounded,
+                            color: _forestGreen,
+                          ),
+                          title: const Text(
+                            'Overzicht bestelling',
+                            style: TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                          subtitle: Text('${cards.length} soort(en) in deze transactie'),
+                          children: <Widget>[
+                            ...cards.map((PriceCard card) {
+                              final int quantity = quantities[card.id] ?? 0;
+                              final int subtotal = card.unitPriceCents * quantity;
+                              return Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 4),
+                                child: Row(
+                                  children: <Widget>[
+                                    Expanded(
+                                      child: Text('$quantity × ${card.naam}'),
+                                    ),
+                                    Text(
+                                      formatMoney(subtotal),
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            }),
+                            const SizedBox(height: 6),
+                            Text(
+                              'De verkoop wordt pas opgeslagen wanneer je op Volgende drukt.',
+                              textAlign: TextAlign.center,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () => Navigator.of(context).pop(false),
+                      icon: const Icon(Icons.arrow_back_rounded, size: 18),
+                      label: const Text('Terug'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: _forestGreen,
+                        side: const BorderSide(color: _forestGreen),
+                        padding: const EdgeInsets.symmetric(vertical: 13),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: () => Navigator.of(context).pop(true),
+                      icon: const Icon(Icons.arrow_forward_rounded, size: 18),
+                      label: const Text('Volgende'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: _forestGreen,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 13),
+                        textStyle: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final Size viewport = MediaQuery.of(context).size;
+    if (viewport.width < 600 || viewport.height < 640) {
+      return _buildCompactPaymentDialog(context, viewport);
+    }
     final double dialogWidth =
         (viewport.width - 24).clamp(0.0, 560.0).toDouble();
     final double dialogHeight =
@@ -1900,7 +2848,8 @@ class _TransactionHistoryDialog extends StatelessWidget {
                                           ),
                                         ),
                                         Text(
-                                          line.priceCard == null
+                                          line.entry.unitPriceCents == null &&
+                                                  line.priceCard == null
                                               ? 'Prijs onbekend'
                                               : formatMoney(line.subtotalCents),
                                           style: const TextStyle(
