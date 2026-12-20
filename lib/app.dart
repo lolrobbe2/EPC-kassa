@@ -2,14 +2,23 @@ import 'package:flutter/material.dart';
 
 import 'repositories/app_repositories.dart';
 import 'screens/home_screen.dart';
+import 'screens/shared_event_import_screen.dart';
+import 'screens/seller_mode_entry_screen.dart';
+import 'utils/shared_event_bundle.dart';
 
 class EpcQrCodeApp extends StatelessWidget {
   const EpcQrCodeApp({
     required this.repositories,
+    this.sharedBundle,
+    this.sharedImportError,
+    this.sellerMode = false,
     super.key,
   });
 
   final AppRepositories repositories;
+  final SharedEventBundle? sharedBundle;
+  final String? sharedImportError;
+  final bool sellerMode;
 
   @override
   Widget build(BuildContext context) {
@@ -26,6 +35,9 @@ class EpcQrCodeApp extends StatelessWidget {
     return MaterialApp(
       title: 'EPC QR Code',
       debugShowCheckedModeBanner: false,
+      // Always start at '/', including when the QR carries a share token in
+      // the hash query. The token is parsed in main() before runApp().
+      initialRoute: '/',
       theme: ThemeData(
         useMaterial3: true,
         colorScheme: colorScheme,
@@ -71,7 +83,19 @@ class EpcQrCodeApp extends StatelessWidget {
           ),
         ),
       ),
-      home: HomeScreen(repositories: repositories),
+      home: sellerMode
+          ? SellerModeEntryScreen(
+              repositories: repositories,
+              bundle: sharedBundle,
+              errorMessage: sharedImportError,
+            )
+          : sharedBundle != null || sharedImportError != null
+              ? SharedEventImportScreen(
+                  repositories: repositories,
+                  bundle: sharedBundle,
+                  errorMessage: sharedImportError,
+                )
+              : HomeScreen(repositories: repositories),
     );
   }
 }

@@ -4,32 +4,48 @@ class TransactionEntry {
     required this.eventId,
     required this.priceCardId,
     required this.quantity,
-    required this.createdAt,
-  });
+    String? transactionId,
+    this.priceCardName,
+    this.unitPriceCents,
+  }) : transactionId = transactionId ?? id;
 
   final String id;
   final String eventId;
+
+  /// Groups the price-card lines that were sold together in one checkout.
+  /// Legacy records without this value are treated as individual transactions.
+  final String transactionId;
   final String priceCardId;
   final int quantity;
-  final DateTime createdAt;
+
+  /// Snapshot fields keep historical transactions accurate if a price card is
+  /// renamed or its price changes later. Null means a legacy record.
+  final String? priceCardName;
+  final int? unitPriceCents;
 
   factory TransactionEntry.fromJson(Map<String, dynamic> json) {
+    final String id = json['id'] as String;
     return TransactionEntry(
-      id: json['id'] as String,
+      id: id,
+      transactionId: json['transactionId'] as String? ?? id,
       eventId: json['eventId'] as String,
       priceCardId: json['priceCardId'] as String,
       quantity: json['quantity'] as int,
-      createdAt: DateTime.parse(json['createdAt'] as String),
+      // Older saved records may contain createdAt. It is intentionally ignored.
+      priceCardName: json['priceCardName'] as String?,
+      unitPriceCents: json['unitPriceCents'] as int?,
     );
   }
 
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
       'id': id,
+      'transactionId': transactionId,
       'eventId': eventId,
       'priceCardId': priceCardId,
       'quantity': quantity,
-      'createdAt': createdAt.toIso8601String(),
+      'priceCardName': priceCardName,
+      'unitPriceCents': unitPriceCents,
     };
   }
 }

@@ -12,9 +12,15 @@ class BegunstigdeRepository extends LocalListRepository<Begunstigde> {
           storage: storage,
         );
 
-  Future<Begunstigde?> getByRootIdentifier(String rootIdentifier) {
+  Future<Begunstigde?> getByIban(String iban) {
+    final String normalized = normalizeIban(iban);
     return firstWhereOrNull(
-      (Begunstigde value) => value.rootIdentifier == rootIdentifier,
+      (Begunstigde value) =>
+          value.iban != null && normalizeIban(value.iban!) == normalized,
     );
+  }
+
+  static String normalizeIban(String value) {
+    return value.replaceAll(RegExp(r'\s+'), '').toUpperCase();
   }
 }
